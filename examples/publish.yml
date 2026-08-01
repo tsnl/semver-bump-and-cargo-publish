@@ -22,6 +22,14 @@ on:
         required: false
         default: true
         type: boolean
+      rollback_mode:
+        description: "If the publish fails: force-push the bump away (needs force-push permission on the branch) or push a revert commit"
+        required: false
+        default: "force-push"
+        type: choice
+        options:
+          - force-push
+          - revert
 
 # Grant permissions for GITHUB_TOKEN
 permissions:
@@ -33,7 +41,7 @@ jobs:
     name: Publish Package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           ref: ${{ github.event.inputs.branch }}
           token: ${{ secrets.PAT_TOKEN }}
@@ -48,6 +56,9 @@ jobs:
           dry_run: ${{ github.event.inputs.dry_run }}
           cargo_registry_token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           pat_token: ${{ secrets.PAT_TOKEN }}
+          # Surfaced as a dispatch choice above; repos that always want one
+          # behavior can hardcode "force-push" or "revert" here instead.
+          rollback_mode: ${{ github.event.inputs.rollback_mode }}
           # Wait for CI checks to pass before publishing
           # Format: "workflow_name / job_name" (exactly as shown in GitHub UI)
           # Example for workflows with jobs named "test", "lint", "check-formatting":

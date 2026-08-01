@@ -14,10 +14,21 @@ Quick recap of semver rules:
 - 🏷️ Creates git tags automatically
 - ✅ Waits for configurable status checks to pass
 - 🧪 Dry run mode for testing
-- 🔒 Rollback on publish failure
+- 🔒 Registry-confirmed rollback on publish failure, as a force-push or a revert (`rollback_mode`)
 - 🌿 Branch-aware publishing (only publishes from main by default)
 - 🛠️ Built-in Rust toolchain management
 - 📋 Comprehensive validation and testing
+
+## The guarantee
+
+The git tag and the crates.io artifact are created by **one job from one
+commit**, so they cannot diverge. A hand-run `cargo publish` followed by a
+later tag is how a release ends up pointing at code that never shipped — the
+published `.crate` records the commit it was packaged from
+(`.cargo_vcs_info.json`), and nothing ties a manually placed tag to it.
+Here, push runs before publish (a branch that moved fails the run before
+anything irreversible), and rollback consults the registry before touching
+history.
 
 ## Limitations
 
@@ -111,7 +122,7 @@ jobs:
           wait_for_checks: "CI / Test, CI / Lint, CI / Check Formatting"
           check_wait_interval: "60"
           check_timeout_count: "20"
-          rust_toolchain: "nightly-2025-09-30"
+          rust_toolchain: "stable"
           git_user_email: "bot@yourcompany.com"
           git_user_name: "Release Bot"
 ```
@@ -125,7 +136,8 @@ jobs:
 | `dry_run` | Skip automated commit, push, and publish | No | `true` |
 | `cargo_registry_token` | Cargo registry token for crates.io | Yes | - |
 | `pat_token` | Personal access token for repository access | Yes | - |
-| `rust_toolchain` | Rust toolchain version to use | No | `nightly-2025-09-30` |
+| `rollback_mode` | How a confirmed-failed publish is undone: `force-push` (clean history; PAT must be allowed to force-push the branch) or `revert` (append-only; works on protected branches) | No | `force-push` |
+| `rust_toolchain` | Rust toolchain version to use | No | `stable` |
 | `git_user_email` | Git user email for commits | No | `github-actions@github.com` |
 | `git_user_name` | Git user name for commits | No | `GitHub Actions` |
 | `wait_for_checks` | Comma-separated list of status check contexts to wait for | No | `""` |
@@ -219,12 +231,35 @@ wait_for_checks: "test; lint; Check Formatting"
 - **Other branches**: Version bump and tag creation only (no crates.io publish)
 - **Dry run**: No commits, pushes, or publishes (testing only)
 
-## Error Handling
+## Failure modes
 
-- Rollback on publish failure is registry-confirmed: it only runs after crates.io returns 404 for the new version, so a publish that failed after the upload landed is kept, not reverted
-- Clear error messages for common issues
-- Validation of all inputs before starting
-- Timeout handling for status checks
+Every failure path is designed so the remote (git origin, crates.io) is the
+truth, and the unrecoverable direction is never chosen on a guess:
+
+| Failure | What happens |
+|---------|--------------|
+| Required check red or missing | Aborts before any bump — nothing to undo |
+| Tag already exists **on origin** | Aborts before any bump (the remote is asked, not the local clone) |
+| Origin unreachable for the tag check | Aborts — refuses to release blind |
+| `cargo publish --dry-run` fails | Aborts with the bump committed locally only — nothing pushed |
+| Branch moved between checkout and push | Push fails non-fast-forward, run dies **before** publish |
+| Publish fails, crates.io confirms version absent (404) | Rollback per `rollback_mode`: tag deleted, bump undone |
+| Publish fails, but the version is live on crates.io | Commit and tag are **kept**; `published` output is `true` (cargo's exit code was wrong, the release happened) |
+| Publish fails, crates.io unreachable | Commit and tag are kept; run fails with instructions. A stale tag is recoverable (`cargo publish` again from it); rolling back a live version is not |
+| Force-push rollback rejected | Run fails telling you whether to grant force-push or switch to `rollback_mode: revert` |
+
+## Security and required permissions
+
+- **`pat_token`** needs `contents: write` on the repository (pushing the bump
+  commit and tag). Use a fine-grained PAT scoped to the one repository.
+  - With `rollback_mode: force-push` (the default), the PAT must additionally
+    be allowed to force-push the publish branch — i.e. the branch is
+    unprotected for it, or it has a branch-protection bypass.
+  - With `rollback_mode: revert`, no force-push permission is needed; rollback
+    is an ordinary push.
+- **`cargo_registry_token`** should be a crates.io token scoped to
+  publish-update for the one crate, not a global token.
+- Third-party actions used internally are pinned by commit SHA.
 
 ## Examples
 

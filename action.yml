@@ -21,10 +21,21 @@ inputs:
   pat_token:
     description: "Personal access token for pushing to repository"
     required: true
+  rollback_mode:
+    description: >-
+      How to undo the version-bump commit when a publish fails and the registry
+      confirms the version is absent. "force-push" (default) resets the branch
+      and force-pushes — requires the PAT to be allowed to force-push the
+      publish branch (branch-protection bypass); leaves history with no trace
+      of the failed release. "revert" pushes a revert commit instead — works
+      against protected branches with no force-push permission, at the cost of
+      a bump+revert pair in history.
+    required: false
+    default: "force-push"
   rust_toolchain:
     description: "Rust toolchain version to use"
     required: false
-    default: "nightly-2025-09-30"
+    default: "stable"
   git_user_email:
     description: "Git user email for commits"
     required: false
@@ -61,7 +72,7 @@ outputs:
     value: ${{ steps.bump_version.outputs.tag_name }}
   published:
     description: "Whether the package was actually published to crates.io"
-    value: ${{ steps.publish.outputs.published || steps.verify_publish.outputs.published }}
+    value: ${{ steps.publish.outputs.published || steps.verify_publish.outputs.published || steps.no_publish.outputs.published }}
 
 runs:
   using: "composite"
@@ -71,6 +82,10 @@ runs:
       run: |
         if [[ "${{ inputs.bump_type }}" != "patch" && "${{ inputs.bump_type }}" != "minor" && "${{ inputs.bump_type }}" != "major" ]]; then
           echo "❌ Invalid bump_type: ${{ inputs.bump_type }}. Must be one of: patch, minor, major"
+          exit 1
+        fi
+        if [[ "${{ inputs.rollback_mode }}" != "force-push" && "${{ inputs.rollback_mode }}" != "revert" ]]; then
+          echo "❌ Invalid rollback_mode: ${{ inputs.rollback_mode }}. Must be one of: force-push, revert"
           exit 1
         fi
         echo "✅ Input validation passed"
@@ -165,12 +180,13 @@ runs:
         GH_TOKEN: ${{ inputs.pat_token }}
 
     - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
+      # `stable` branch as of 2026-08; the toolchain itself comes from the input.
+      uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
       with:
         toolchain: ${{ inputs.rust_toolchain }}
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v5
+      uses: actions/cache@8b402f58fbc84540c8b491a91e594a4576fec3d7 # v5.0.2
       with:
         path: |
           ~/.cargo/registry
@@ -181,7 +197,7 @@ runs:
           ${{ runner.os }}-cargo-
 
     - name: Cache cargo tools
-      uses: actions/cache@v5
+      uses: actions/cache@8b402f58fbc84540c8b491a91e594a4576fec3d7 # v5.0.2
       with:
         path: ~/.cargo/bin
         key: cargo-tools-${{ runner.os }}-semver-bump-1.0.1-tomato-toml-1.0.0
@@ -236,9 +252,16 @@ runs:
         echo "new_version=$NEW_VERSION" >> $GITHUB_OUTPUT
         echo "tag_name=$TAG_NAME" >> $GITHUB_OUTPUT
 
-        # Check if tag already exists
-        if git tag -l | grep -q "^$TAG_NAME$"; then
-          echo "❌ Tag $TAG_NAME already exists!"
+        # Ask the remote, not local tags: a default checkout may not have
+        # fetched tags at all, and the remote is the truth a release cares
+        # about. --exit-code: 0 = found, 2 = confirmed absent.
+        tag_check=0
+        git ls-remote --exit-code origin "refs/tags/$TAG_NAME" >/dev/null 2>&1 || tag_check=$?
+        if [ "$tag_check" -eq 0 ]; then
+          echo "❌ Tag $TAG_NAME already exists on origin!"
+          exit 1
+        elif [ "$tag_check" -ne 2 ]; then
+          echo "❌ Could not check origin for tag $TAG_NAME (git ls-remote exit $tag_check); refusing to release blind"
           exit 1
         fi
 
@@ -308,6 +331,7 @@ runs:
       continue-on-error: true
 
     - name: Set publish output for non-main or dry-run
+      id: no_publish
       if: ${{ inputs.dry_run == 'true' || inputs.branch != 'main' }}
       shell: bash
       run: |
@@ -367,13 +391,27 @@ runs:
         git tag -d "${{ steps.bump_version.outputs.tag_name }}"
         git push origin --delete "${{ steps.bump_version.outputs.tag_name }}" || echo "Tag may not exist on remote"
 
-        # Reset to previous commit (undo version bump commit)
-        git reset --hard HEAD~1
-
-        # Force push to revert the commit on main
-        git push --force-with-lease origin ${{ inputs.branch }}
-
-        echo "❌ Rollback completed. Version bump and tag have been reverted."
+        if [ "${{ inputs.rollback_mode }}" = "revert" ]; then
+          # Append-only rollback: no force-push permission needed, and a merge
+          # that landed since the bump costs a rebase, not the rollback.
+          git revert --no-edit HEAD
+          if ! git push origin ${{ inputs.branch }}; then
+            git pull --rebase origin ${{ inputs.branch }}
+            git push origin ${{ inputs.branch }}
+          fi
+          echo "❌ Rollback completed: pushed a revert of the version bump."
+        else
+          # Reset to previous commit (undo version bump commit)
+          git reset --hard HEAD~1
+          if ! git push --force-with-lease origin ${{ inputs.branch }}; then
+            echo "❌ Force-push rejected: either the branch moved since the bump, or the PAT"
+            echo "   cannot force-push ${{ inputs.branch }} (branch protection)."
+            echo "💡 The bump commit is still on origin with its tag deleted. Remove it by hand,"
+            echo "   or switch to rollback_mode: revert, which needs no force-push permission."
+            exit 1
+          fi
+          echo "❌ Rollback completed. Version bump and tag have been reverted."
+        fi
         exit 1
 
     - name: Explain skip publish if non-main branch
