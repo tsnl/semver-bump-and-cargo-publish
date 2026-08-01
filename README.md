@@ -211,7 +211,7 @@ wait_for_checks: "test; lint; Check Formatting"
 7. **Dry Run Publish**: Tests the publish process
 8. **Push**: Pushes changes to repository (if not dry run)
 9. **Publish**: Publishes to crates.io (if not dry run and on main branch)
-10. **Rollback**: Automatically rolls back on publish failure
+10. **Rollback**: On publish failure, first confirms with crates.io that the version really is absent, then rolls back. A publish that failed only on the response (version actually live) keeps its commit and tag; an unreachable registry keeps them too and fails with instructions, since a stale tag is recoverable and a rolled-back live version is not
 
 ## Branch Behavior
 
@@ -221,7 +221,7 @@ wait_for_checks: "test; lint; Check Formatting"
 
 ## Error Handling
 
-- Automatic rollback if crates.io publish fails
+- Rollback on publish failure is registry-confirmed: it only runs after crates.io returns 404 for the new version, so a publish that failed after the upload landed is kept, not reverted
 - Clear error messages for common issues
 - Validation of all inputs before starting
 - Timeout handling for status checks
