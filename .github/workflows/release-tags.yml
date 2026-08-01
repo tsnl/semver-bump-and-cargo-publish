@@ -1,0 +1,56 @@
+name: Release tags
+
+# Tag a commit, create its GitHub Release, and move the floating major tag —
+# the release chores for the *action itself* (the action releases crates; this
+# releases the action). One dispatch replaces the manual sequence:
+#   git tag vX.Y.Z && git push origin vX.Y.Z
+#   git tag -f v1 && git push -f origin v1
+#   gh release create ...
+# The Release also mints the tag server-side, so no local tag push is needed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create (e.g. v1.1.0)"
+        required: true
+        type: string
+      target:
+        description: "Ref whose tip gets tagged"
+        required: false
+        default: "main"
+        type: string
+      floating:
+        description: "Floating major tag to move to the same commit (empty to skip)"
+        required: false
+        default: "v1"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          ref: ${{ inputs.target }}
+
+      - name: Create release (mints the tag at the target tip)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "Releasing ${{ inputs.tag }} at $sha (tip of '${{ inputs.target }}')"
+          gh release create "${{ inputs.tag }}" \
+            --target "$sha" \
+            --title "${{ inputs.tag }}" \
+            --generate-notes
+
+      - name: Move floating tag
+        if: ${{ inputs.floating != '' }}
+        run: |
+          git tag -f "${{ inputs.floating }}"
+          git push -f origin "refs/tags/${{ inputs.floating }}"
+          echo "Moved ${{ inputs.floating }} to $(git rev-parse HEAD)"
