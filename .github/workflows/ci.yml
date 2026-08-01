@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      - name: Ensure PyYAML
+        run: python3 -c "import yaml" || python3 -m pip install --user pyyaml
+      - run: tests/static_checks.sh
+
+  simulate:
+    name: Failure-path simulations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      - name: Ensure PyYAML
+        run: python3 -c "import yaml" || python3 -m pip install --user pyyaml
+      - name: Registry-confirmation paths (live / 404 / unreachable / flaky)
+        run: tests/sim_verify_publish.sh
+      - name: Rollback modes (force-push / revert) against a real origin
+        run: tests/sim_rollback.sh
+
+  dry-run-e2e:
+    name: End-to-end dry run against a fixture crate
+    runs-on: ubuntu-latest
+    steps:
+      # The action operates on the workspace root, so check the action itself
+      # out into a subdirectory and scaffold a throwaway crate at the root.
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          path: action-under-test
+
+      - name: Scaffold fixture crate at the workspace root
+        run: |
+          cat > Cargo.toml <<'EOF'
+          [package]
+          name = "svbcp-e2e-fixture"
+          version = "0.1.0"
+          edition = "2021"
+          description = "Fixture crate for semver-bump-and-cargo-publish CI"
+          license = "MIT"
+          EOF
+          mkdir -p src
+          echo 'pub fn nothing() {}' > src/lib.rs
+          printf '/target\n/action-under-test\n' > .gitignore
+          git init -q .
+          git config user.email ci@example.com
+          git config user.name CI
+          git checkout -qB main
+          # A local bare origin: the remote tag-existence check needs a
+          # reachable origin, and dry-run must be provably push-free.
+          git init -q --bare /tmp/fixture-origin.git
+          git remote add origin /tmp/fixture-origin.git
+          git add .
+          git commit -qm fixture
+          git push -qu origin main
+
+      - name: Run the action in dry-run mode
+        id: run_action
+        uses: ./action-under-test
+        with:
+          branch: main
+          bump_type: patch
+          dry_run: "true"
+          cargo_registry_token: dummy-never-used-in-dry-run
+          pat_token: dummy-never-used-in-dry-run
+
+      - name: Assert bump, tag, outputs, and that nothing was pushed
+        run: |
+          set -euo pipefail
+          version=$(grep '^version' Cargo.toml | head -1)
+          [ "$version" = 'version = "0.1.1"' ] || { echo "version not bumped: $version"; exit 1; }
+          git tag -l | grep -qx v0.1.1 || { echo "tag v0.1.1 missing locally"; exit 1; }
+          git log -1 --format=%s | grep -q "Bump version to v0.1.1" || { echo "bump commit missing"; exit 1; }
+          if git -C /tmp/fixture-origin.git rev-parse -q --verify refs/tags/v0.1.1 >/dev/null; then
+            echo "dry run pushed a tag"; exit 1
+          fi
+          origin_head=$(git -C /tmp/fixture-origin.git log -1 --format=%s main)
+          [ "$origin_head" = fixture ] || { echo "dry run pushed commits: origin at '$origin_head'"; exit 1; }
+          [ "${{ steps.run_action.outputs.new_version }}" = "0.1.1" ] || { echo "new_version output: '${{ steps.run_action.outputs.new_version }}'"; exit 1; }
+          [ "${{ steps.run_action.outputs.tag_name }}" = "v0.1.1" ] || { echo "tag_name output: '${{ steps.run_action.outputs.tag_name }}'"; exit 1; }
+          [ "${{ steps.run_action.outputs.published }}" = "false" ] || { echo "published output should be 'false', got '${{ steps.run_action.outputs.published }}'"; exit 1; }
+          echo "e2e: bump, tag, and outputs correct; nothing pushed"
