@@ -40,7 +40,11 @@ d = yaml.safe_load(open("action.yml"))
 for i, s in enumerate(d["runs"]["steps"]):
     if "run" not in s:
         continue
-    body = re.sub(r"\$\{\{.*?\}\}", "EXPR", s["run"])
+    # Substitute expressions with a parameter expansion, not a literal:
+    # `${{ inputs.x }}` is a runtime-varying value, and a literal placeholder
+    # turns real code like `[ -z "${{ inputs.token }}" ]` into a constant
+    # expression shellcheck rightly rejects (SC2157).
+    body = re.sub(r"\$\{\{.*?\}\}", "${EXPR:-}", s["run"])
     open(f"{out}/step-{i:02}.sh", "w").write(body)
 PY
 
