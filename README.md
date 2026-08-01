@@ -1,5 +1,7 @@
 # Semver Bump and Cargo Publish
 
+[![CI](https://github.com/tsnl/semver-bump-and-cargo-publish/actions/workflows/ci.yml/badge.svg)](https://github.com/tsnl/semver-bump-and-cargo-publish/actions/workflows/ci.yml)
+
 A GitHub Action that automatically bumps the version of a Rust crate according to semantic versioning rules and publishes it to crates.io.
 
 Quick recap of semver rules:
@@ -68,7 +70,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           fetch-depth: 0
 
@@ -108,7 +110,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           fetch-depth: 0
 
@@ -166,22 +168,24 @@ You need to set up the following secrets in your repository:
 
 2.  **`PAT_TOKEN`**: GitHub Personal Access Token
     - Go to GitHub Settings → Developer settings → Personal access tokens
-    - Create a fine-grained token with the following:
-      - Repository access: Select your repository, only the one where this action runs.
-      - Scopes:
-        - `repo` scope (read + write)
-        - `metadata` scope (read-only)
-    - This is needed to push commits and tags back to the repository
+    - Create a fine-grained token with:
+      - Repository access: only the one repository this action runs in.
+      - Repository permissions: **Contents: Read and write** (Metadata: Read
+        is added automatically). Nothing else.
+    - This is what pushes the bump commit and tag back to the repository.
+      With the default `rollback_mode: force-push` it must also be allowed to
+      force-push the publish branch — see [Security and required
+      permissions](#security-and-required-permissions).
 
 ### Required Permissions
 
-The workflow needs the following permissions:
+The action itself needs **no elevated `GITHUB_TOKEN` permissions** — every
+privileged operation (pushing the bump commit and tag, reading check runs)
+goes through `pat_token`, so the default token permissions suffice.
 
-```yaml
-permissions:
-  contents: write
-  pull-requests: read
-```
+Grant `contents: write` only if a *later step in your workflow* needs it —
+for example creating a GitHub Release with the default token, as
+`examples/publish.yml` does.
 
 ## Status Check Integration
 
@@ -209,7 +213,7 @@ For GitHub Actions workflows, the format is typically:
 ### Example with Common CI Checks
 
 ```yaml
-wait_for_checks: "test; lint; Check Formatting"
+wait_for_checks: "test, lint, Check Formatting"
 ```
 
 ## Workflow Logic
@@ -218,7 +222,7 @@ wait_for_checks: "test; lint; Check Formatting"
 2. **Status Checks**: Waits for specified status checks to pass (if configured)
 3. **Setup**: Installs Rust toolchain and required tools
 4. **Version Bump**: Bumps version in `Cargo.toml` and updates `Cargo.lock`
-5. **Testing**: Runs tests, clippy, and formatting checks
+5. **Build**: Builds the crate (`cargo build --release`). No tests, clippy, or formatting run here — gate the publish on your own CI via `wait_for_checks`
 6. **Git Operations**: Commits changes and creates git tag
 7. **Dry Run Publish**: Tests the publish process
 8. **Push**: Pushes changes to repository (if not dry run)
@@ -276,7 +280,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           fetch-depth: 0
       - uses: tsnl/semver-bump-and-cargo-publish@v1
@@ -303,7 +307,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           fetch-depth: 0
       - uses: tsnl/semver-bump-and-cargo-publish@v1

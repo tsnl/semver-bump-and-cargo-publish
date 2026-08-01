@@ -31,10 +31,11 @@ on:
           - force-push
           - revert
 
-# Grant permissions for GITHUB_TOKEN
+# The action itself needs no elevated GITHUB_TOKEN permissions (everything
+# privileged goes through pat_token). contents: write is for the Create
+# GitHub Release step below, which uses the default token.
 permissions:
   contents: write
-  pull-requests: read
 
 jobs:
   publish:
@@ -75,12 +76,10 @@ jobs:
 
       - name: Create GitHub Release
         if: ${{ github.event.inputs.dry_run != 'true' && steps.publish.outputs.published == 'true' }}
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
           tag_name: ${{ steps.publish.outputs.tag_name }}
-          release_name: Release ${{ steps.publish.outputs.new_version }}
+          name: Release ${{ steps.publish.outputs.new_version }}
           body: |
             ## Changes in ${{ steps.publish.outputs.new_version }}
 
