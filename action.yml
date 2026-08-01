@@ -61,7 +61,7 @@ outputs:
     value: ${{ steps.bump_version.outputs.tag_name }}
   published:
     description: "Whether the package was actually published to crates.io"
-    value: ${{ steps.publish.outputs.published }}
+    value: ${{ steps.publish.outputs.published || steps.verify_publish.outputs.published }}
 
 runs:
   using: "composite"
@@ -313,8 +313,52 @@ runs:
       run: |
         echo "published=false" >> $GITHUB_OUTPUT
 
-    - name: Rollback if publish failed
+    - name: Confirm with the registry before any rollback
+      id: verify_publish
       if: ${{ inputs.dry_run != 'true' && inputs.branch == 'main' && steps.publish.outcome == 'failure' }}
+      shell: bash
+      run: |
+        # `cargo publish` can exit nonzero after the upload has landed (network
+        # error on the response, timeout waiting for the index). The registry,
+        # not cargo's exit code, is the truth about whether the version shipped
+        # — and rolling back a shipped version would delete the tag for a live
+        # release, burn the version number, and wedge every rerun on
+        # "already exists".
+        NAME="${{ steps.package_info.outputs.name }}"
+        VERSION="${{ steps.bump_version.outputs.new_version }}"
+        URL="https://crates.io/api/v1/crates/$NAME/$VERSION"
+        UA="semver-bump-and-cargo-publish (https://github.com/tsnl/semver-bump-and-cargo-publish)"
+        saw_404=false
+        for attempt in 1 2 3 4 5 6; do
+          status=$(curl -s -o /dev/null -w "%{http_code}" -A "$UA" "$URL") || status="000"
+          if [ "$status" = "200" ]; then
+            echo "✅ $NAME@$VERSION is live on crates.io: the publish succeeded even though cargo reported failure; keeping commit and tag"
+            echo "published=true" >> $GITHUB_OUTPUT
+            exit 0
+          elif [ "$status" = "404" ]; then
+            saw_404=true
+            echo "⏳ $NAME@$VERSION not on the registry (404), attempt $attempt/6"
+          else
+            echo "⚠️  Registry unreachable (HTTP $status), attempt $attempt/6"
+          fi
+          [ "$attempt" -lt 6 ] && sleep 10
+        done
+        if [ "$saw_404" = "true" ]; then
+          echo "confirmed_unpublished=true" >> $GITHUB_OUTPUT
+          echo "🔄 $NAME@$VERSION is not on crates.io; safe to roll back"
+        else
+          # Can't tell either way: keeping the commit and tag is the recoverable
+          # failure (worst case: rerun `cargo publish` from the tag). Rolling
+          # back blind is the unrecoverable one.
+          echo "❌ Could not reach crates.io to tell whether $NAME@$VERSION shipped; NOT rolling back."
+          echo "💡 The bump commit and tag ${{ steps.bump_version.outputs.tag_name }} stay pushed. When the registry is reachable:"
+          echo "   - version live: nothing to do"
+          echo "   - version missing: check out ${{ steps.bump_version.outputs.tag_name }} and run cargo publish again"
+          exit 1
+        fi
+
+    - name: Rollback if publish failed
+      if: ${{ inputs.dry_run != 'true' && inputs.branch == 'main' && steps.publish.outcome == 'failure' && steps.verify_publish.outputs.confirmed_unpublished == 'true' }}
       shell: bash
       run: |
         echo "🔄 Publishing failed, rolling back changes..."
